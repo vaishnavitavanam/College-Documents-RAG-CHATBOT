@@ -1,8 +1,0 @@
-pypdf
-sentence-transformers
-chromadb
-rank-bm25
-numpy
-requests
-anthropic
-streamlit
