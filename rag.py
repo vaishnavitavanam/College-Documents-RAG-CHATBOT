@@ -5,6 +5,7 @@ from pathlib import Path
 import chromadb
 from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
+from rank_bm25 import BM25Okapi
 
 
 # ---------------- CONFIGURATION ----------------
@@ -18,6 +19,7 @@ CHUNK_OVERLAP = 50
 
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 BATCH_SIZE = 32
+TOP_K = 5
 
 
 # ---------------- PDF TEXT EXTRACTION ----------------
@@ -64,6 +66,14 @@ def create_chunks(text):
     return chunks
 
 
+# ---------------- TEXT TOKENIZATION ----------------
+
+def tokenize(text):
+    """Convert text into lowercase word tokens."""
+
+    return re.findall(r"\b\w+\b", text.lower())
+
+
 # ---------------- EMBEDDING GENERATION ----------------
 
 def generate_embeddings(model, chunks):
@@ -83,7 +93,7 @@ def generate_embeddings(model, chunks):
 # ---------------- CHROMADB INITIALIZATION ----------------
 
 def initialize_database():
-    """Create a persistent ChromaDB client and collection."""
+    """Initialize persistent ChromaDB collection."""
 
     client = chromadb.PersistentClient(path=DB_DIR)
 
@@ -93,6 +103,20 @@ def initialize_database():
     )
 
     return client, collection
+
+
+# ---------------- BM25 INITIALIZATION ----------------
+
+def initialize_bm25(chunks):
+    """Build BM25 index from document chunks."""
+
+    tokenized_chunks = [
+        tokenize(chunk) for chunk in chunks
+    ]
+
+    bm25 = BM25Okapi(tokenized_chunks)
+
+    return bm25
 
 
 # ---------------- DOCUMENT INGESTION ----------------
@@ -117,7 +141,9 @@ def ingest_documents(model, collection):
 
             for chunk_no, chunk in enumerate(chunks, start=1):
 
-                chunk_id = f"{pdf.stem}_page_{page_no}_chunk_{chunk_no}"
+                chunk_id = (
+                    f"{pdf.stem}_page_{page_no}_chunk_{chunk_no}"
+                )
 
                 all_chunks.append(chunk)
                 all_ids.append(chunk_id)
@@ -140,13 +166,13 @@ def ingest_documents(model, collection):
 
     print(f"Embedding shape: {embeddings.shape}")
 
-    # Replace existing indexed records with current documents
+    # Clear old records
     existing_ids = collection.get(include=[])["ids"]
 
     if existing_ids:
         collection.delete(ids=existing_ids)
 
-    # Store embeddings and document information
+    # Store document chunks and embeddings
     collection.add(
         ids=all_ids,
         documents=all_chunks,
@@ -154,14 +180,25 @@ def ingest_documents(model, collection):
         metadatas=all_metadata
     )
 
-    print("\nDocuments successfully stored in ChromaDB!")
+    # Build BM25 index
+    bm25 = initialize_bm25(all_chunks)
+
+    print("\nChromaDB indexing completed!")
+    print("BM25 keyword index created!")
     print(f"Stored records: {collection.count()}")
+
+    return bm25, all_chunks, all_metadata
 
 
 # ---------------- VECTOR SEARCH ----------------
 
-def search_documents(model, collection, query, top_k=5):
-    """Retrieve the most similar document chunks."""
+def vector_search(model, collection, query, top_k=TOP_K):
+    """Retrieve documents using vector similarity."""
+
+    count = collection.count()
+
+    if count == 0:
+        return []
 
     query_embedding = model.encode(
         [query],
@@ -171,22 +208,76 @@ def search_documents(model, collection, query, top_k=5):
 
     results = collection.query(
         query_embeddings=query_embedding.tolist(),
-        n_results=min(top_k, collection.count()),
+        n_results=min(top_k, count),
         include=["documents", "metadatas", "distances"]
     )
 
-    print("\nRetrieved Documents:")
+    retrieved = []
 
     for i, document in enumerate(results["documents"][0]):
 
-        metadata = results["metadatas"][0][i]
-        distance = results["distances"][0][i]
+        retrieved.append({
+            "document": document,
+            "metadata": results["metadatas"][0][i],
+            "score": results["distances"][0][i]
+        })
 
-        print(f"\nResult {i + 1}")
+    return retrieved
+
+
+# ---------------- BM25 KEYWORD SEARCH ----------------
+
+def bm25_search(bm25, chunks, metadata, query, top_k=TOP_K):
+    """Retrieve documents using BM25 keyword matching."""
+
+    query_tokens = tokenize(query)
+
+    if not query_tokens:
+        return []
+
+    scores = bm25.get_scores(query_tokens)
+
+    ranked_indices = sorted(
+        range(len(scores)),
+        key=lambda i: scores[i],
+        reverse=True
+    )
+
+    retrieved = []
+
+    for index in ranked_indices[:top_k]:
+
+        if scores[index] <= 0:
+            continue
+
+        retrieved.append({
+            "document": chunks[index],
+            "metadata": metadata[index],
+            "score": float(scores[index])
+        })
+
+    return retrieved
+
+
+# ---------------- DISPLAY RESULTS ----------------
+
+def display_results(results, method):
+
+    print(f"\n{method} Retrieval Results:")
+
+    if not results:
+        print("No matching documents found.")
+        return
+
+    for i, result in enumerate(results, start=1):
+
+        metadata = result["metadata"]
+
+        print(f"\nResult {i}")
         print(f"Source: {metadata['source']}")
         print(f"Page: {metadata['page']}")
-        print(f"Distance: {distance:.4f}")
-        print(f"Content: {document[:300]}")
+        print(f"Score: {result['score']:.4f}")
+        print(f"Content: {result['document'][:300]}")
 
 
 # ---------------- MAIN ----------------
@@ -199,14 +290,31 @@ if __name__ == "__main__":
 
     client, collection = initialize_database()
 
-    ingest_documents(model, collection)
+    bm25, chunks, metadata = ingest_documents(
+        model, collection
+    )
 
     while True:
 
-        query = input("\nEnter your question (or 'exit'): ").strip()
+        query = input(
+            "\nEnter your question (or 'exit'): "
+        ).strip()
 
         if query.lower() == "exit":
             break
 
-        if query:
-            search_documents(model, collection, query)
+        if not query:
+            continue
+
+        # Vector retrieval
+        vector_results = vector_search(
+            model, collection, query
+        )
+
+        # BM25 retrieval
+        keyword_results = bm25_search(
+            bm25, chunks, metadata, query
+        )
+
+        display_results(vector_results, "Vector")
+        display_results(keyword_results, "BM25")
