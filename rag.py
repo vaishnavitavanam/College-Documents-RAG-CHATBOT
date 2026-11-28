@@ -1,12 +1,20 @@
 
 import re
 from pathlib import Path
-from pypdf import PdfReader
 
-# Configuration
+import numpy as np
+from pypdf import PdfReader
+from sentence_transformers import SentenceTransformer
+
+
+# ---------------- CONFIGURATION ----------------
+
 DOCS_DIR = Path("docs")
+
 CHUNK_SIZE = 300
 CHUNK_OVERLAP = 50
+
+EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
 
 # ---------------- PDF TEXT EXTRACTION ----------------
@@ -29,10 +37,8 @@ def load_pdf(path):
 def clean_text(text):
     """Clean and normalize extracted text."""
 
-    # Remove unwanted control characters
     text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", text)
 
-    # Normalize multiple spaces and line breaks
     text = re.sub(r"\s+", " ", text)
 
     return text.strip()
@@ -56,6 +62,24 @@ def create_chunks(text):
     return chunks
 
 
+# ---------------- EMBEDDING GENERATION ----------------
+
+def generate_embeddings(chunks):
+    """Generate vector embeddings for document chunks."""
+
+    model = SentenceTransformer(EMBED_MODEL)
+
+    embeddings = model.encode(
+        chunks,
+        batch_size=32,
+        show_progress_bar=True,
+        convert_to_numpy=True,
+        normalize_embeddings=True
+    )
+
+    return embeddings
+
+
 # ---------------- DOCUMENT LOADING ----------------
 
 def load_documents():
@@ -67,22 +91,19 @@ def load_documents():
             f"No PDFs found in {DOCS_DIR}/. Add some first."
         )
 
+    all_chunks = []
     total_chunks = 0
 
     for pdf in pdfs:
 
         for page_no, extracted_text in load_pdf(pdf):
 
-            # Step 1: Clean extracted text
             cleaned_text = clean_text(extracted_text)
 
-            # Step 2: Create overlapping chunks
             chunks = create_chunks(cleaned_text)
 
-            print(f"Document: {pdf.name}")
+            print(f"\nDocument: {pdf.name}")
             print(f"Page: {page_no}")
-            print(f"Extracted text: {cleaned_text[:200]}")
-
             print(f"Number of chunks: {len(chunks)}")
 
             for i, chunk in enumerate(chunks, start=1):
@@ -90,12 +111,30 @@ def load_documents():
                 print(f"\nChunk {i}:")
                 print(chunk)
 
+                all_chunks.append(chunk)
+
             total_chunks += len(chunks)
 
             print("-" * 50)
 
     print(f"\nTotal chunks created: {total_chunks}")
 
+    # Generate embeddings for all document chunks
+    print("\nGenerating document embeddings...")
+
+    embeddings = generate_embeddings(all_chunks)
+
+    print("\nEmbedding generation completed!")
+
+    print(f"Total embeddings: {len(embeddings)}")
+    print(f"Embedding dimensions: {embeddings.shape[1]}")
+    print(f"Embedding matrix shape: {embeddings.shape}")
+
+    return all_chunks, embeddings
+
+
+# ---------------- MAIN ----------------
 
 if __name__ == "__main__":
-    load_documents()
+
+    chunks, embeddings = load_documents()
