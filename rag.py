@@ -1,6 +1,7 @@
 
 import re
 from pathlib import Path
+from collections import defaultdict
 
 import chromadb
 from pypdf import PdfReader
@@ -19,7 +20,9 @@ CHUNK_OVERLAP = 50
 
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 BATCH_SIZE = 32
+
 TOP_K = 5
+RRF_K = 60
 
 
 # ---------------- PDF TEXT EXTRACTION ----------------
@@ -30,7 +33,6 @@ def load_pdf(path):
     reader = PdfReader(str(path))
 
     for page_no, page in enumerate(reader.pages, start=1):
-
         text = (page.extract_text() or "").strip()
 
         if text:
@@ -57,7 +59,6 @@ def create_chunks(text):
     step = CHUNK_SIZE - CHUNK_OVERLAP
 
     for start in range(0, len(words), step):
-
         chunk = words[start:start + CHUNK_SIZE]
 
         if chunk:
@@ -79,15 +80,13 @@ def tokenize(text):
 def generate_embeddings(model, chunks):
     """Generate normalized vector embeddings."""
 
-    embeddings = model.encode(
+    return model.encode(
         chunks,
         batch_size=BATCH_SIZE,
         show_progress_bar=True,
         convert_to_numpy=True,
         normalize_embeddings=True
     )
-
-    return embeddings
 
 
 # ---------------- CHROMADB INITIALIZATION ----------------
@@ -114,9 +113,7 @@ def initialize_bm25(chunks):
         tokenize(chunk) for chunk in chunks
     ]
 
-    bm25 = BM25Okapi(tokenized_chunks)
-
-    return bm25
+    return BM25Okapi(tokenized_chunks)
 
 
 # ---------------- DOCUMENT INGESTION ----------------
@@ -159,20 +156,18 @@ def ingest_documents(model, collection):
 
     print(f"\nTotal chunks: {len(all_chunks)}")
 
-    # Generate embeddings
     print("\nGenerating embeddings...")
 
     embeddings = generate_embeddings(model, all_chunks)
 
     print(f"Embedding shape: {embeddings.shape}")
 
-    # Clear old records
+    # Replace existing records
     existing_ids = collection.get(include=[])["ids"]
 
     if existing_ids:
         collection.delete(ids=existing_ids)
 
-    # Store document chunks and embeddings
     collection.add(
         ids=all_ids,
         documents=all_chunks,
@@ -180,11 +175,10 @@ def ingest_documents(model, collection):
         metadatas=all_metadata
     )
 
-    # Build BM25 index
     bm25 = initialize_bm25(all_chunks)
 
     print("\nChromaDB indexing completed!")
-    print("BM25 keyword index created!")
+    print("BM25 indexing completed!")
     print(f"Stored records: {collection.count()}")
 
     return bm25, all_chunks, all_metadata
@@ -193,11 +187,8 @@ def ingest_documents(model, collection):
 # ---------------- VECTOR SEARCH ----------------
 
 def vector_search(model, collection, query, top_k=TOP_K):
-    """Retrieve documents using vector similarity."""
 
-    count = collection.count()
-
-    if count == 0:
+    if collection.count() == 0:
         return []
 
     query_embedding = model.encode(
@@ -208,7 +199,7 @@ def vector_search(model, collection, query, top_k=TOP_K):
 
     results = collection.query(
         query_embeddings=query_embedding.tolist(),
-        n_results=min(top_k, count),
+        n_results=min(top_k, collection.count()),
         include=["documents", "metadatas", "distances"]
     )
 
@@ -217,6 +208,7 @@ def vector_search(model, collection, query, top_k=TOP_K):
     for i, document in enumerate(results["documents"][0]):
 
         retrieved.append({
+            "id": results["ids"][0][i],
             "document": document,
             "metadata": results["metadatas"][0][i],
             "score": results["distances"][0][i]
@@ -225,10 +217,9 @@ def vector_search(model, collection, query, top_k=TOP_K):
     return retrieved
 
 
-# ---------------- BM25 KEYWORD SEARCH ----------------
+# ---------------- BM25 SEARCH ----------------
 
 def bm25_search(bm25, chunks, metadata, query, top_k=TOP_K):
-    """Retrieve documents using BM25 keyword matching."""
 
     query_tokens = tokenize(query)
 
@@ -245,21 +236,71 @@ def bm25_search(bm25, chunks, metadata, query, top_k=TOP_K):
 
     retrieved = []
 
-    for index in ranked_indices[:top_k]:
+    for index in ranked_indices:
 
         if scores[index] <= 0:
-            continue
+            break
 
         retrieved.append({
+            "id": f"{metadata[index]['source']}_"
+                  f"page_{metadata[index]['page']}_"
+                  f"chunk_{metadata[index]['chunk']}",
             "document": chunks[index],
             "metadata": metadata[index],
             "score": float(scores[index])
         })
 
+        if len(retrieved) == top_k:
+            break
+
     return retrieved
 
 
-# ---------------- DISPLAY RESULTS ----------------
+# ---------------- RECIPROCAL RANK FUSION ----------------
+
+def reciprocal_rank_fusion(vector_results, bm25_results, top_k=TOP_K):
+    """Combine ranked results using Reciprocal Rank Fusion."""
+
+    fused_scores = defaultdict(float)
+    documents = {}
+
+    result_lists = [
+        vector_results,
+        bm25_results
+    ]
+
+    for results in result_lists:
+
+        for rank, result in enumerate(results, start=1):
+
+            doc_id = result["id"]
+
+            fused_scores[doc_id] += (
+                1 / (RRF_K + rank)
+            )
+
+            documents[doc_id] = result
+
+    ranked_ids = sorted(
+        fused_scores,
+        key=lambda doc_id: fused_scores[doc_id],
+        reverse=True
+    )
+
+    fused_results = []
+
+    for doc_id in ranked_ids[:top_k]:
+
+        result = documents[doc_id].copy()
+
+        result["rrf_score"] = fused_scores[doc_id]
+
+        fused_results.append(result)
+
+    return fused_results
+
+
+# ---------------- RESULT DISPLAY ----------------
 
 def display_results(results, method):
 
@@ -269,14 +310,19 @@ def display_results(results, method):
         print("No matching documents found.")
         return
 
-    for i, result in enumerate(results, start=1):
+    for rank, result in enumerate(results, start=1):
 
         metadata = result["metadata"]
 
-        print(f"\nResult {i}")
+        score = result.get(
+            "rrf_score",
+            result["score"]
+        )
+
+        print(f"\nResult {rank}")
         print(f"Source: {metadata['source']}")
         print(f"Page: {metadata['page']}")
-        print(f"Score: {result['score']:.4f}")
+        print(f"Score: {score:.6f}")
         print(f"Content: {result['document'][:300]}")
 
 
@@ -316,5 +362,12 @@ if __name__ == "__main__":
             bm25, chunks, metadata, query
         )
 
+        # Hybrid retrieval
+        hybrid_results = reciprocal_rank_fusion(
+            vector_results,
+            keyword_results
+        )
+
         display_results(vector_results, "Vector")
         display_results(keyword_results, "BM25")
+        display_results(hybrid_results, "Hybrid RRF")
