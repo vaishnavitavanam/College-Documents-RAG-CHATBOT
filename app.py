@@ -1,7 +1,4 @@
 
-"""Streamlit chat UI.
-Run: streamlit run app.py
-"""
 
 import streamlit as st
 from rag import RAG, DOCS_DIR
@@ -31,3 +28,38 @@ def get_rag():
 
 
 rag = get_rag()
+
+
+# ---------------- DOCUMENT MANAGEMENT ----------------
+
+with st.sidebar:
+    st.header("Documents")
+
+    DOCS_DIR.mkdir(exist_ok=True)
+
+    uploads = st.file_uploader(
+        "Upload PDF documents",
+        type=["pdf"],
+        accept_multiple_files=True
+    )
+
+    if uploads:
+        for file in uploads:
+            file_path = DOCS_DIR / file.name
+            file_path.write_bytes(file.getbuffer())
+
+        st.success(
+            f"{len(uploads)} PDF file(s) uploaded successfully."
+        )
+
+    if st.button("Re-index documents"):
+        with st.spinner("Indexing documents..."):
+            try:
+                n = rag.ingest()
+                st.success(f"Successfully indexed {n} chunks.")
+            except SystemExit as e:
+                st.error(str(e))
+            except Exception as e:
+                st.error(f"Indexing failed: {e}")
+
+    st.write(f"Chunks in index: **{len(rag.docs)}**")
