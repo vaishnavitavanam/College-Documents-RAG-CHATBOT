@@ -21,3 +21,13 @@ st.caption(
     "Ask questions about regulations, syllabi and notices. "
     "Answers are generated using the uploaded college documents."
 )
+
+
+# ---------------- RAG INITIALIZATION ----------------
+
+@st.cache_resource
+def get_rag():
+    return RAG()
+
+
+rag = get_rag()
