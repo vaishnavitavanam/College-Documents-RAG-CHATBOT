@@ -115,3 +115,69 @@ def evaluate(rag, rows, mode, k=TOP_K):
             latency / total_questions, 3
         )
     }
+
+# ---------------- MAIN EXECUTION ----------------
+
+if __name__ == "__main__":
+
+    print("\nStarting retrieval evaluation...\n")
+
+    # Load evaluation questions
+    rows = load_questions()
+
+    # Initialize RAG system
+    rag = RAG()
+
+    # Check whether documents are indexed
+    if not rag.docs:
+        raise SystemExit(
+            "No indexed documents found. "
+            "Please ingest documents before evaluation."
+        )
+
+    # Evaluate both retrieval modes
+    results = []
+
+    for mode in ("vector", "hybrid"):
+
+        print(f"[INFO] Evaluating {mode} retrieval...")
+
+        result = evaluate(
+            rag=rag,
+            rows=rows,
+            mode=mode
+        )
+
+        results.append(result)
+
+    # Display results
+    print("\n========== EVALUATION RESULTS ==========\n")
+
+    for result in results:
+
+        print(f"Retrieval Mode : {result['mode']}")
+        print(f"Hit@{TOP_K}         : {result[f'hit@{TOP_K}']}")
+        print(f"MRR            : {result['MRR']}")
+        print(
+            f"Average Time   : "
+            f"{result['avg_retrieval_s']} seconds"
+        )
+        print("----------------------------------------")
+
+    # Save results to CSV
+    with open(
+        RESULTS_FILE,
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        writer = csv.DictWriter(
+            file,
+            fieldnames=results[0].keys()
+        )
+
+        writer.writeheader()
+        writer.writerows(results)
+
+    print(f"\n[INFO] Results saved to: {RESULTS_FILE}")
