@@ -65,3 +65,53 @@ def load_questions():
     )
 
     return rows
+
+# ---------------- EVALUATION FUNCTION ----------------
+
+def evaluate(rag, rows, mode, k=TOP_K):
+
+    if not rows:
+        raise ValueError("No evaluation questions available.")
+
+    hits = 0
+    rr_sum = 0.0
+    latency = 0.0
+
+    for row in rows:
+
+        question = row["question"].strip()
+        keyword = row["answer_keyword"].strip().lower()
+
+        start_time = time.perf_counter()
+
+        chunks = rag.retrieve(
+            question,
+            k=k,
+            mode=mode
+        )
+
+        latency += time.perf_counter() - start_time
+
+        rank = next(
+            (
+                i
+                for i, chunk in enumerate(chunks, start=1)
+                if keyword in chunk["text"].lower()
+            ),
+            None
+        )
+
+        if rank is not None:
+            hits += 1
+            rr_sum += 1.0 / rank
+
+    total_questions = len(rows)
+
+    return {
+        "mode": mode,
+        f"hit@{k}": round(hits / total_questions, 3),
+        "MRR": round(rr_sum / total_questions, 3),
+        "avg_retrieval_s": round(
+            latency / total_questions, 3
+        )
+    }
