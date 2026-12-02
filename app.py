@@ -93,8 +93,6 @@ if "history" not in st.session_state:
     st.session_state.history = []
 
 
-# Display previous messages
-
 for role, content in st.session_state.history:
     with st.chat_message(role):
         st.markdown(content)
@@ -138,7 +136,75 @@ if question:
                     )
 
                     reply = res["answer"]
+
+                    # Display answer
                     st.markdown(reply)
+
+                    # Display source documents
+                    st.subheader("Sources")
+
+                    if res["sources"]:
+                        for i, (source, page) in enumerate(
+                            res["sources"], start=1
+                        ):
+                            st.write(
+                                f"{i}. {source}, Page {page}"
+                            )
+                    else:
+                        st.write("No sources found.")
+
+                    # Display confidence and performance
+                    st.subheader("Response Details")
+
+                    col1, col2, col3 = st.columns(3)
+
+                    col1.metric(
+                        "Confidence",
+                        res["confidence"]
+                    )
+
+                    col2.metric(
+                        "Retrieval Score",
+                        f"{res['score']:.2f}"
+                    )
+
+                    col3.metric(
+                        "Total Time",
+                        f"{res['total_s']:.2f}s"
+                    )
+
+                    st.caption(
+                        f"Retrieval time: {res['retrieve_s']:.2f}s"
+                    )
+
+                    # Display retrieved chunks for debugging
+                    if show_chunks:
+                        with st.expander("Retrieved Chunks"):
+
+                            if res["chunks"]:
+                                for i, chunk in enumerate(
+                                    res["chunks"], start=1
+                                ):
+                                    st.markdown(
+                                        f"**{i}. {chunk['source']} "
+                                        f"- Page {chunk['page']}**"
+                                    )
+
+                                    st.caption(
+                                        f"Similarity score: "
+                                        f"{chunk['score']:.2f}"
+                                    )
+
+                                    text = chunk["text"]
+
+                                    st.write(
+                                        text[:300] +
+                                        ("..." if len(text) > 300 else "")
+                                    )
+
+                                    st.divider()
+                            else:
+                                st.write("No retrieved chunks.")
 
                 except Exception as e:
 
