@@ -63,3 +63,22 @@ with st.sidebar:
                 st.error(f"Indexing failed: {e}")
 
     st.write(f"Chunks in index: **{len(rag.docs)}**")
+
+
+# ---------------- RETRIEVAL SETTINGS ----------------
+
+with st.sidebar:
+    st.divider()
+    st.header("Retrieval Settings")
+
+    mode = st.radio(
+        "Select retrieval method",
+        options=["hybrid", "vector"],
+        index=0,
+        format_func=lambda x: x.capitalize()
+    )
+
+    show_chunks = st.checkbox(
+        "Show retrieved chunks (debug)",
+        value=False
+    )
