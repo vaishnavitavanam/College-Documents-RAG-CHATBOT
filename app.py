@@ -1,4 +1,7 @@
 
+"""Streamlit chat UI.
+Run: streamlit run app.py
+"""
 
 import streamlit as st
 from rag import RAG, DOCS_DIR
@@ -82,3 +85,64 @@ with st.sidebar:
         "Show retrieved chunks (debug)",
         value=False
     )
+
+
+# ---------------- CHAT HISTORY ----------------
+
+if "history" not in st.session_state:
+    st.session_state.history = []
+
+
+# Display previous messages
+
+for role, content in st.session_state.history:
+    with st.chat_message(role):
+        st.markdown(content)
+
+
+# ---------------- CHAT INPUT ----------------
+
+question = st.chat_input(
+    "Ask a question about your college documents..."
+)
+
+
+# ---------------- QUESTION ANSWERING ----------------
+
+if question:
+
+    st.session_state.history.append(("user", question))
+
+    with st.chat_message("user"):
+        st.markdown(question)
+
+    with st.chat_message("assistant"):
+
+        if not rag.docs:
+
+            reply = (
+                "No documents indexed yet. "
+                "Please upload PDFs and click Re-index documents."
+            )
+
+            st.warning(reply)
+
+        else:
+
+            with st.spinner("Searching documents and generating answer..."):
+
+                try:
+                    res = rag.ask(
+                        question,
+                        mode=mode
+                    )
+
+                    reply = res["answer"]
+                    st.markdown(reply)
+
+                except Exception as e:
+
+                    reply = f"An error occurred: {e}"
+                    st.error(reply)
+
+    st.session_state.history.append(("assistant", reply))
